@@ -166,9 +166,10 @@ input[type=range].rng{accent-color:var(--purple);width:160px}
 .play{width:46px;height:46px;border-radius:50%;border:0;background:var(--pink);color:#fff;display:grid;place-items:center;flex:none;box-shadow:0 6px 16px rgba(229,21,90,.35)}
 .play svg{width:18px;height:18px}
 .speed{border:1px solid var(--line);background:#fff;border-radius:12px;padding:7px 10px;font-weight:700;font-size:12px;flex:none}
-.stepinfo{flex:none;min-width:96px}
+.stepinfo{flex:none;min-width:118px}
 .stepinfo b{font-size:20px;display:block;line-height:1.05}
 .stepinfo span{font-size:11.5px;color:var(--muted);font-weight:600}
+.stepinfo #stepSub{display:flex;gap:8px;white-space:nowrap}.jstep b{font-size:12px;color:var(--ink,#231B4B);display:inline}.jstep i{font-style:normal}.jstep.done{opacity:.55}
 .slwrap{position:relative;flex:1;height:34px}
 #slider{position:absolute;left:0;right:0;top:9px;width:100%;margin:0;-webkit-appearance:none;appearance:none;height:16px;background:transparent}
 #slider::-webkit-slider-runnable-track{height:6px;border-radius:6px;background:linear-gradient(90deg,var(--purple) 0 var(--p,0%),var(--line) var(--p,0%) 100%)}
@@ -1176,6 +1177,9 @@ function stageFloat(jaw, t) {
   const ns = jaw.data.stages; if (t <= ns[0]) return [0, 0]; if (t >= ns[ns.length - 1]) return [ns.length - 1, 0];
   let k = 0; while (k < ns.length - 1 && ns[k + 1] <= t) k++; return [k, (t - ns[k]) / (ns[k + 1] - ns[k])];
 }
+/* each jaw may be shown at its own step (overlay of control scans: e.g. upper step 6, lower step 22) */
+function jawT(jaw) { const L = S.jawLock; return L && L[jaw.kind] != null ? L[jaw.kind] : S.t; }
+function jawMaxT(jaw) { const st = jaw.data.stages; return st[st.length - 1]; }
 function toothMatrix(jaw, i, t) {
   const [k, f] = stageFloat(jaw, t); const a = jaw.data.mats[k].get(i); if (!a) return null;
   if (f === 0 || k + 1 >= jaw.data.mats.length) return a; const b = jaw.data.mats[k + 1].get(i) || a; return M4.lerp(a, b, f);
@@ -1239,13 +1243,13 @@ function draw() {
   const t = S.t, ct = hasCT();
   const occOn = (S.show.occ || S.show.prox) && S.occ && S.occ.t === Math.round(t) && !S.playing;
   for (const jaw of S.jaws) {
-    if (!S.show[jaw.kind]) continue; const d = jaw.data;
+    if (!S.show[jaw.kind]) continue; const d = jaw.data, t = jawT(jaw);
     const [sk0, sf0] = stageFloat(jaw, t), skk = sf0 > 0.5 ? sk0 + 1 : sk0;
     for (const [i, b0] of jaw.buf.teeth) {
       const m = toothMatrix(jaw, i, t); if (!m) continue;
       const vi = d.stageVar && d.stageVar[skk] ? d.stageVar[skk].get(i) : 0, b = vi && jaw.buf.tvar.get(i) && jaw.buf.tvar.get(i)[vi] || b0;
       const sel = S.sel && S.sel.kind === jaw.kind && S.sel.i === i;
-      const devOn = S.show.dev && S.check && S.check.step === Math.round(t) && !S.playing;
+      const devOn = S.show.dev && S.check && S.check.jaws[jaw.kind] && S.check.jaws[jaw.kind].step === Math.round(t) && !S.playing;
       const col = occOn ? S.occ.col.get(jaw.kind + i) : devOn && S.check.jaws[jaw.kind] ? S.check.jaws[jaw.kind].col.get(i) : null;
       let base = COLORS.tooth;
       if (S.show.cx) { const a = getCx().teeth.get(jaw.kind + i); if (a && a.level > 0) base = mix(COLORS.tooth, CX_TYPES[a.main.type].rgb, a.level === 2 ? 0.78 : 0.42); }
@@ -1272,7 +1276,7 @@ function draw() {
   drawLinks(t);
   // gum (opaque, or translucent when roots/bone visible)
   const gumA = ct && (S.show.roots || S.show.bone) ? 0.5 : 1;
-  if (gumA === 1) for (const jaw of S.jaws) { if (!S.show[jaw.kind] || !S.show.gum || !jaw.buf.gumDyn) continue; updateGum(jaw, t); drawBuf(jaw.buf.gumDyn, IDM, COLORS.gum, 1, .15); }
+  if (gumA === 1) for (const jaw of S.jaws) { if (!S.show[jaw.kind] || !S.show.gum || !jaw.buf.gumDyn) continue; updateGum(jaw, jawT(jaw)); drawBuf(jaw.buf.gumDyn, IDM, COLORS.gum, 1, .15); }
   if (S.show.ghost) {
     gl.enable(gl.BLEND); gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA); gl.depthMask(false);
     for (const jaw of S.jaws) { if (!S.show[jaw.kind]) continue; for (const [i, b] of jaw.buf.teeth) { const m = jaw.data.mats[0].get(i); if (m) drawBuf(b, m, COLORS.ghost, .28, 0); } }
@@ -1286,7 +1290,7 @@ function draw() {
   }
   if (gumA < 1 || (ct && S.show.bone)) {
     gl.enable(gl.BLEND); gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA); gl.depthMask(false);
-    if (gumA < 1) for (const jaw of S.jaws) { if (!S.show[jaw.kind] || !S.show.gum || !jaw.buf.gumDyn) continue; updateGum(jaw, t); drawBuf(jaw.buf.gumDyn, IDM, COLORS.gum, gumA, .1); }
+    if (gumA < 1) for (const jaw of S.jaws) { if (!S.show[jaw.kind] || !S.show.gum || !jaw.buf.gumDyn) continue; updateGum(jaw, jawT(jaw)); drawBuf(jaw.buf.gumDyn, IDM, COLORS.gum, gumA, .1); }
     if (S.show.bone) for (const jaw of S.jaws) { if (!S.show[jaw.kind] || !jaw.buf.bone) continue; drawBuf(jaw.buf.bone, IDM, COLORS.bone, S.boneAlpha, .05); }
     gl.depthMask(true); gl.disable(gl.BLEND);
   }
@@ -1328,7 +1332,7 @@ function computeOcc() {
   const T = S.occT;
   const world = (jaw) => {
     const list = [];
-    for (const [i, t] of jaw.data.teeth) { const m = toothMatrix(jaw, i, step); if (!m) continue; list.push({ i, p: M4.applyToArray(m, t.geom.pos), n: M4.dirArray(m, t.geom.nrm), b: boundaryMask(t.geom) }); }
+    for (const [i, t] of jaw.data.teeth) { const m = toothMatrix(jaw, i, S.jawLock ? Math.round(jawT(jaw)) : step); if (!m) continue; list.push({ i, p: M4.applyToArray(m, t.geom.pos), n: M4.dirArray(m, t.geom.nrm), b: boundaryMask(t.geom) }); }
     let tot = 0; for (const e of list) tot += e.p.length;
     const P = new Float32Array(tot), Nn = new Float32Array(tot), owner = new Int16Array(tot / 3), B = new Uint8Array(tot / 3); let o = 0;
     for (const e of list) { P.set(e.p, o); Nn.set(e.n, o); owner.fill(e.i, o / 3, (o + e.p.length) / 3); B.set(e.b, o / 3); o += e.p.length; }
@@ -1402,8 +1406,11 @@ async function computeAutoIpr() {
   let total = 0; for (const j of S.jaws) total += archPairs(j).length; let done = 0;
   for (const jaw of S.jaws) {
     for (const [a, b] of archPairs(jaw)) {
+      // перекрытие, которое было уже на шаге 0, вычитается: во рту зубы не заходят друг в друга, это особенность сеток при скученности
       let maxOv = 0, first = null, at = null; const series = [];
-      for (const n of jaw.data.stages) { const d = proxPair(jaw, a, b, n); series.push(d); if (d != null && d < -0.02) { if (first === null) first = n; if (-d > maxOv) { maxOv = -d; at = n; } } }
+      for (const n of jaw.data.stages) series.push(proxPair(jaw, a, b, n));
+      const ov0 = Math.max(0, -(series[0] ?? 0));
+      jaw.data.stages.forEach((n, k) => { const d = series[k]; if (d == null) return; const ov = -d - ov0; if (ov > 0.02) { if (first === null) first = n; if (ov > maxOv) { maxOv = ov; at = n; } } });
       const planned = [];
       for (const g of jaw.data.ipr) for (const x of g.items) if ((x.a === a && x.b === b) || (x.a === b && x.b === a)) planned.push({ n: g.n, total: x.ta + x.tb });
       const end = series[series.length - 1];
@@ -1516,7 +1523,7 @@ function updateLabels() {
   if (S.show.nums) for (const jaw of S.jaws) {
     if (!S.show[jaw.kind]) continue;
     for (const [i, tt] of jaw.data.teeth) {
-      const m = toothMatrix(jaw, i, S.t); if (!m) continue;
+      const m = toothMatrix(jaw, i, jawT(jaw)); if (!m) continue;
       const outward = M4.dir(VM, M4.dir(m, tt.P.map(v => -v)));
       if (!(outward[2] > -0.25 || Math.abs(cam.phi) > 1.2)) continue;
       const [x, y] = project(M4.pt(m, tt.label));
@@ -1852,11 +1859,15 @@ function setupTimeline() {
 function updateStepUI() {
   const s = Math.round(S.t), minT = +slider.min; slider.value = s;
   slider.style.setProperty('--p', ((s - minT) / Math.max(1, S.maxT - minT) * 100) + '%');
-  $('#stepBig').textContent = s === 0 ? 'Исходное' : 'Шаг ' + s;
-  $('#stepSub').textContent = s === 0 ? 'положение, шаг 0 из ' + S.maxT : 'из ' + S.maxT;
+  // 3.x: separate numbering for each jaw (the upper and lower plans may have different lengths; an overlay may show them at different steps)
+  const per = S.jaws.slice().sort((a, b) => (a.kind === 'upper' ? 0 : 1) - (b.kind === 'upper' ? 0 : 1)).map(j => { const js = Math.round(Math.min(jawT(j), jawMaxT(j))), mx = jawMaxT(j), done = !S.jawLock && s > mx;
+    return `<span class="jstep${done ? ' done' : ''}" title="${jawName(j.kind)}: ${done ? 'план этой челюсти закончился на шаге ' + mx : 'шаг ' + js + ' из ' + mx}">${j.kind === 'upper' ? 'ВЧ' : 'НЧ'} <b>${js === 0 ? 'исх.' : js}</b><i>/${mx}</i>${done ? ' ✓' : ''}</span>`; }).join('');
+  if (S.jawLock) { $('#stepBig').textContent = 'Наложение'; }
+  else $('#stepBig').textContent = s === 0 ? 'Исходное' : 'Шаг ' + s;
+  $('#stepSub').innerHTML = per;
   if (S._lastStep !== s) { S._lastStep = s; if (S.panelOpen && !S.playing) renderPanel(); }
 }
-slider.addEventListener('input', () => { stop(); S.t = +slider.value; updateStepUI(); requestDraw(); });
+slider.addEventListener('input', () => { stop(); S.jawLock = null; S.t = +slider.value; updateStepUI(); requestDraw(); });
 let lastTs = 0, holdUntil = 0;
 function tick(ts) {
   if (!S.playing) return;
@@ -1867,7 +1878,7 @@ function tick(ts) {
   if (S.t >= S.maxT) { S.t = S.maxT; holdUntil = ts + 1100; S._restart = true; }
   updateStepUI(); requestDraw(); requestAnimationFrame(tick);
 }
-function play() { if (S.t >= S.maxT) S.t = +slider.min; S.playing = true; S._restart = false; lastTs = 0; holdUntil = 0; $('#playBtn').innerHTML = PAUSE; requestAnimationFrame(tick); }
+function play() { S.jawLock = null; if (S.t >= S.maxT) S.t = +slider.min; S.playing = true; S._restart = false; lastTs = 0; holdUntil = 0; $('#playBtn').innerHTML = PAUSE; requestAnimationFrame(tick); }
 function stop() { if (!S.playing) return; S.playing = false; $('#playBtn').innerHTML = PLAY; S.t = Math.round(S.t); updateStepUI(); if (S.panelOpen) renderPanel(); requestDraw(); }
 $('#playBtn').onclick = () => S.playing ? stop() : play();
 $('#speedBtn').onclick = () => { S.speed = S.speed === 1 ? 2 : S.speed === 2 ? 0.5 : 1; $('#speedBtn').textContent = (S.speed === .5 ? '0,5' : S.speed) + '×'; };
@@ -1882,7 +1893,7 @@ window.addEventListener('keydown', e => {
   if ((e.key === 'Delete' || e.key === 'Backspace') && S.selMark && !/INPUT|TEXTAREA|SELECT/.test(e.target.tagName)) { e.preventDefault(); deleteMark(S.selMark); return; }
   if ((e.target.tagName === 'INPUT' && e.target.type !== 'range') || e.target.tagName === 'TEXTAREA') return;
   if (e.key === ' ') { e.preventDefault(); S.playing ? stop() : play(); }
-  if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') { if (e.target === slider) return; stop(); S.t = Math.max(+slider.min, Math.min(S.maxT, Math.round(S.t) + (e.key === 'ArrowRight' ? 1 : -1))); updateStepUI(); requestDraw(); }
+  if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') { if (e.target === slider) return; stop(); S.jawLock = null; S.t = Math.max(+slider.min, Math.min(S.maxT, Math.round(S.t) + (e.key === 'ArrowRight' ? 1 : -1))); updateStepUI(); requestDraw(); }
 });
 
 /* panel */
@@ -2622,22 +2633,23 @@ async function downloadSepMap() {
 const chkFiles = {}; let chkTarget = null;
 const SCAN_COLORS = { 'Голубой': '#0DB5E8', 'Жёлтый': '#F2C230', 'Зелёный': '#2FB86A', 'Фиолетовый': '#7B5CFF', 'Серый': '#8C8AA0' };
 S.scanAlpha = 0.6; S.scanCol = '#0DB5E8';
-S.chkStep = null;
+S.chkStep = null; S.chkSteps = {};
+const chkStepOf = k => { const j = S.jaws.find(x => x.kind === k); const v = S.chkSteps[k] ?? S.chkStep ?? Math.round(S.t); return j ? Math.min(v, jawMaxT(j)) : v; };
 function checkPanelHtml() {
-  const s = S.chkStep ?? Math.round(S.t);
   let h = `<div class="grp"><h3>Контрольный скан</h3>
     <div class="sub" style="margin-bottom:6px">Загрузите скан пациента в момент проверки (STL, PLY или OBJ) и укажите шаг — элайнер, который пациент носит сейчас. Программа сама совместит скан с планом этого шага и покажет, насколько зубы отстают от плана.</div>`;
   for (const k of ['upper', 'lower']) {
     if (!S.jaws.some(j => j.kind === k)) continue;
     const f = chkFiles[k];
     h += `<div class="row"><span style="min-width:120px"><b>${jawName(k)}</b><br><span class="sub">${f ? esc(f.name) + ' · ' + (f.size / 1048576).toFixed(1) + ' МБ' : 'скан не выбран'}</span></span>
-      <span style="margin-left:auto;display:flex;gap:6px">${f ? `<button class="x" data-chkrm="${k}">×</button>` : ''}<button class="mini" data-chkload="${k}">${f ? 'Заменить' : '+ Загрузить'}</button></span></div>`;
+      <span style="margin-left:auto;display:flex;gap:6px;align-items:center"><span class="sub">шаг</span><input class="num" type="number" data-chkstep="${k}" min="0" max="${jawMaxT(S.jaws.find(j => j.kind === k))}" value="${chkStepOf(k)}" style="width:58px" title="Элайнер, который пациент носит на этой челюсти"> ${f ? `<button class="x" data-chkrm="${k}">×</button>` : ''}<button class="mini" data-chkload="${k}">${f ? 'Заменить' : '+ Загрузить'}</button></span></div>`;
   }
-  h += `<div class="row"><span>Шаг (элайнер №)</span><input class="num" type="number" id="chkStep" min="0" max="${S.maxT}" value="${s}" style="margin-left:auto"></div>
+  h += `<div class="sub" style="margin-top:2px">Шаг указывается для каждой челюсти отдельно — например, верх на 6-м элайнере, низ на 22-м.</div>
     <button class="btn primary" id="chkGo" style="margin-top:8px" ${Object.keys(chkFiles).length ? '' : 'disabled'}>Наложить и сравнить</button></div>`;
   const C = S.check;
   if (C) {
-    h += `<div class="ctrls"><span class="lbl">Результат для шага ${C.step}</span><button class="mini" id="chkGoStep">Перейти к шагу ${C.step}</button></div>
+    const stTxt = Object.entries(C.jaws).map(([k, c]) => (k === 'upper' ? 'ВЧ ' : 'НЧ ') + c.step).join(' · ');
+    h += `<div class="ctrls"><span class="lbl">Результат: ${stTxt}</span><button class="mini" id="chkGoStep">Показать эти шаги</button></div>
       <div class="ctrls"><span class="lbl">Скан</span><input type="range" id="scanA" min="0.1" max="1" step="0.05" value="${S.scanAlpha}" style="flex:1"><b id="scanAv" style="min-width:42px;text-align:right">${Math.round(S.scanAlpha * 100)}%</b>
         <select class="num" id="scanC">${Object.entries(SCAN_COLORS).map(([n, c]) => `<option value="${c}" ${c === S.scanCol ? 'selected' : ''}>${n}</option>`).join('')}</select></div>
       <div class="devsc"></div><div class="scalelbl"><span>0 мм</span><span>0,25</span><span>0,5</span><span>≥ 0,8 мм</span></div>`;
@@ -2660,11 +2672,11 @@ function checkPanelHtml() {
 function bindCheckPanel(body) {
   body.querySelectorAll('[data-chkload]').forEach(b => b.onclick = () => { chkTarget = b.dataset.chkload; $('#chkInput').click(); });
   body.querySelectorAll('[data-chkrm]').forEach(b => b.onclick = () => { delete chkFiles[b.dataset.chkrm]; renderPanel(); });
-  const st = $('#chkStep'); if (st) st.onchange = () => { S.chkStep = Math.max(0, Math.min(S.maxT, Math.round(+st.value || 0))); };
+  body.querySelectorAll('[data-chkstep]').forEach(inp => inp.onchange = () => { const k = inp.dataset.chkstep, j = S.jaws.find(x => x.kind === k); S.chkSteps[k] = Math.max(0, Math.min(j ? jawMaxT(j) : S.maxT, Math.round(+inp.value || 0))); inp.value = S.chkSteps[k]; });
   const go = $('#chkGo'); if (go) go.onclick = () => runCheck().catch(err => { console.error(err); setBusy(false); toast('Не получилось наложить скан: ' + (err.message || err)); });
   const sa = $('#scanA'); if (sa) sa.oninput = () => { S.scanAlpha = +sa.value; S.show.scan = true; $('#scanAv').textContent = Math.round(S.scanAlpha * 100) + '%'; requestDraw(); };
   const sc = $('#scanC'); if (sc) sc.onchange = () => { S.scanCol = sc.value; requestDraw(); };
-  const gs = $('#chkGoStep'); if (gs) gs.onclick = () => { stop(); S.t = S.check.step; updateStepUI(); requestDraw(); };
+  const gs = $('#chkGoStep'); if (gs) gs.onclick = () => { stop(); showCheckSteps(); };
   body.querySelectorAll('tr[data-i]').forEach(tr => tr.onclick = () => selectTooth(tr.dataset.k, +tr.dataset.i, false));
 }
 $('#chkInput').addEventListener('change', e => { const f = e.target.files[0]; if (f && chkTarget) chkFiles[chkTarget] = f; e.target.value = ''; renderPanel(); });
@@ -2693,11 +2705,13 @@ function icpLocal(src, grid, iters, r, trim) {
   return { R, t };
 }
 const rtTo4 = (R, t) => new Float32Array([R[0], R[3], R[6], 0, R[1], R[4], R[7], 0, R[2], R[5], R[8], 0, t[0], t[1], t[2], 1]);
+function showCheckSteps() { const C = S.check; if (!C) return; const L = {}; for (const [k, c] of Object.entries(C.jaws)) L[k] = c.step;
+  const v = Object.values(L); S.t = Math.max(...v); S.jawLock = v.length > 1 && v.some(x => x !== v[0]) ? L : null; updateStepUI(); requestDraw(); }
 async function runCheck() {
-  const step = S.chkStep ?? Math.round(S.t); S.chkStep = step;
-  const out = { step, jaws: {} };
+  const out = { step: null, jaws: {} };
   for (const k of ['upper', 'lower']) {
     const f = chkFiles[k], jaw = S.jaws.find(j => j.kind === k); if (!f || !jaw) continue;
+    const step = chkStepOf(k); S.chkSteps[k] = step; if (out.step == null) out.step = step;
     setBusy(true, `Контроль: ${jawName(k).toLowerCase()}`, 0.02, 'Читаю скан');
     const ext = f.name.split('.').pop().toLowerCase();
     const raw = ext === 'stl' ? parseSTL(new Uint8Array(await f.arrayBuffer()), 0.01) : parseMesh(f.name, new Uint8Array(await f.arrayBuffer()));
@@ -2765,13 +2779,13 @@ async function runCheck() {
       const b = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, b); gl.bufferData(gl.ARRAY_BUFFER, a, gl.STATIC_DRAW); col.set(i, b);
     }
     const sg = { pos: scan, idx: raw.idx, nrm: computeNormals(scan, raw.idx) };
-    out.jaws[k] = { col, teeth, median: sres[Math.floor(sres.length / 2)] || 0, buf: upload(sg) };
+    out.jaws[k] = { step, col, teeth, median: sres[Math.floor(sres.length / 2)] || 0, buf: upload(sg) };
   }
   // replace previous result
   if (S.check) for (const c of Object.values(S.check.jaws)) { c.col.forEach(b => gl.deleteBuffer(b)); freeBuf(c.buf); }
   S.check = out; S.show.dev = true; S.show.scan = true; S.show.occ = false;
-  setBusy(false); stop(); S.t = step; updateStepUI(); renderChips(); renderPanel(); requestDraw();
-  toast(`Скан наложен на шаг ${step}. Зубы окрашены по отклонению от плана.`);
+  setBusy(false); stop(); showCheckSteps(); renderChips(); renderPanel(); requestDraw();
+  toast(`Скан наложен: ${Object.entries(out.jaws).map(([k, c]) => (k === 'upper' ? 'верх — шаг ' : 'низ — шаг ') + c.step).join(', ')}. Зубы окрашены по отклонению от плана.`);
 }
 
 /* ============================================================
