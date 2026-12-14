@@ -314,6 +314,14 @@ input[type=range].rng{accent-color:var(--purple);width:160px}
     <label class="opt" id="exBoneRow"><input type="checkbox" id="exBone" checked><span><b>Включить кость КЛКТ</b><br><span class="sub">файл станет больше; корни сохраняются всегда</span></span></label>
     <div class="err" id="exErr"></div>
     <div style="display:flex;gap:10px;margin-top:14px;align-items:center;flex-wrap:wrap"><button class="btn primary" id="exGo">💾 Скачать файл</button><span class="sub" id="exInfo"></span></div>
+    <div style="border-top:1px solid #e6e3f0;margin:16px 0 10px"></div>
+    <b style="font-size:15px">STL моделей</b>
+    <p class="sub" style="margin:4px 0 8px;font-size:12.5px;line-height:1.45">Модели в координатах плана — для печати, проверки или другой программы. Каждая модель — отдельный файл; всё в одном ZIP.</p>
+    <p class="sub" style="margin:0 0 8px;font-size:12.5px;line-height:1.45">Выгружаются все шаги (00, 01, …) и шаблоны аттачментов — только на тех шагах, где меняются сами аттачменты; вырезки под кнопки шаблон не создают.</p>
+    <label class="opt"><input type="checkbox" id="stlGum" checked><span><b>Десна</b></span></label>
+    <label class="opt"><input type="checkbox" id="stlAtt" checked><span><b>Аттачменты</b><br><span class="sub">на этом шаге; вырезки (отрицательные) не входят</span></span></label>
+    <label class="opt" id="stlCtRow"><input type="checkbox" id="stlCt"><span><b>Корни и кость КЛКТ</b><br><span class="sub">отдельными файлами, в том же положении</span></span></label>
+    <div style="display:flex;gap:10px;margin-top:10px;align-items:center;flex-wrap:wrap"><button class="btn" id="stlGo">📐 Скачать STL</button></div>
   </div></div>
   <div id="hint" class="card hidden"></div>
   <div id="toast" class="card hidden"></div>
@@ -874,7 +882,7 @@ async function loadJaw(zip, progress) {
     if (vars.length > 1) tvar.set(i, vars.map(x => x.geom || null));
   }
   // attachments: the same file name on the same tooth may hold a different attachment in later steps (Maestro renumbers them)
-  const attach = new Map(), stageAttach = stages.map(() => []), seen = new Map();
+  const attach = new Map(), stageAttach = stages.map(() => []), seen = new Map(), templAttach = {}; // 1.0.7: аттачменты каждого шаблона — для выгрузки STL шаблонов
   const all = [...stages, ...templates].sort((a, b) => a.n - b.n || (a.kind === 'template' ? -1 : 1));
   const cen = p => { let x = 0, y = 0, z = 0; const n = p.length / 3; for (let k = 0; k < p.length; k += 3) { x += p[k]; y += p[k + 1]; z += p[k + 2]; } return [x / n, y / n, z / n]; };
   for (const s of all) {
@@ -890,6 +898,7 @@ async function loadJaw(zip, progress) {
         attach.set(hit.key, { tooth: t.i, negative: a.negative, geom: ag });
       }
       if (si >= 0 && !stageAttach[si].includes(hit.key)) stageAttach[si].push(hit.key);
+      if (si < 0) { const L = templAttach[s.n] || (templAttach[s.n] = []); if (!L.includes(hit.key)) L.push(hit.key); }
     }
   }
   progress((done += 3) / total);
@@ -912,7 +921,7 @@ async function loadJaw(zip, progress) {
     x.pa = near(A, B.centroid); x.pb = near(B, A.centroid);
   }
   let ys = 0; for (const t of teeth.values()) ys += t.U[1];
-  return { file: zip.name, zip, stages: stages.map(s => s.n), templates: templates.map(s => s.n), teeth, mats, attach, stageAttach, tvar, stageVar, gums, gumFiles, ipr, guessKind: ys > 0 ? 'upper' : 'lower' };
+  return { file: zip.name, zip, stages: stages.map(s => s.n), templates: templates.map(s => s.n), templAttach, teeth, mats, attach, stageAttach, tvar, stageVar, gums, gumFiles, ipr, guessKind: ys > 0 ? 'upper' : 'lower' };
 }
 // background gum loading
 async function loadGumsInBackground() {
@@ -2832,7 +2841,7 @@ async function buildExport(mode, withBone, progress, lite) {
   progress(0.05, 'Собираю десну по всем шагам'); await ensureAllGums();
   const pk = new Packer(), meta = { v: 1, mode, info: S.info, marks: S.marks.map(m => { const { place, _g, _gk, ...r } = m; return r; }), links: S.links.map(({ _cache, _sig, _open, ...r }) => r), autoIpr: S.autoIpr.map(({ pa, pb, ...r }) => r), maxT: S.maxT, show: { gum: S.show.gum, att: S.show.att, roots: S.show.roots, bone: S.show.bone, marks: S.show.marks, ipr: S.show.ipr }, boneAlpha: S.boneAlpha, title: $('#caseTitle').value, jaws: [] };
   for (const j of S.jaws) {
-    const d = j.data, J = { kind: j.kind, file: d.file, stages: d.stages, templates: d.templates, ipr: d.ipr, guessKind: d.guessKind, teeth: [], mats: [], attach: [], stageAttach: d.stageAttach, gums: null };
+    const d = j.data, J = { kind: j.kind, file: d.file, stages: d.stages, templates: d.templates, templAttach: d.templAttach || null, ipr: d.ipr, guessKind: d.guessKind, teeth: [], mats: [], attach: [], stageAttach: d.stageAttach, gums: null };
     for (const [i, t] of d.teeth) J.teeth.push({ i, center: t.center, U: t.U, P: t.P, D: t.D, label: t.label, centroid: t.centroid, g: pk.geom(lg(t.geom, 0.22)) });
     const ids = [...d.teeth.keys()]; const M = new Float32Array(d.stages.length * ids.length * 17);
     d.mats.forEach((mm, k) => ids.forEach((i, q) => { const o = (k * ids.length + q) * 17; const m = mm.get(i); M[o] = m ? 1 : 0; if (m) M.set(m, o + 1); }));
@@ -2907,7 +2916,7 @@ async function loadEmbeddedText(b64) {
         return { pos, idx: base.idx, nrm: computeNormals(pos, base.idx) };
       });
     }
-    const data = { file: J.file, zip: null, stages: J.stages, templates: J.templates, teeth, mats, attach, stageAttach: J.stageAttach, tvar, stageVar, gums, gumFiles: J.stages.map(() => null), ipr: J.ipr, guessKind: J.guessKind };
+    const data = { file: J.file, zip: null, stages: J.stages, templates: J.templates, templAttach: J.templAttach || null, teeth, mats, attach, stageAttach: J.stageAttach, tvar, stageVar, gums, gumFiles: J.stages.map(() => null), ipr: J.ipr, guessKind: J.guessKind };
     let ct = null;
     if (J.ct) { ct = { median: J.ct.median, note: J.ct.note, roots: new Map(), loose: [], bone: null }; for (const r of J.ct.roots) ct.roots.set(r.i, unpackGeom(buf, r.g)); for (const g of J.ct.loose) ct.loose.push(unpackGeom(buf, g)); if (J.ct.bone) ct.bone = unpackGeom(buf, J.ct.bone); }
     jaws.push({ kind: J.kind, data, ct });
@@ -2926,7 +2935,8 @@ async function loadEmbeddedText(b64) {
   if (S.readonly) $('#tools').classList.add('hidden');
 }
 $('#exportBtn').onclick = () => {
-  $('#exBoneRow').classList.toggle('hidden', !S.jaws.some(j => j.ct && j.ct.bone));
+  $('#exBoneRow').classList.toggle('hidden', !S.jaws.some(j => j.ct && j.ct.bone)); $('#stlCtRow').classList.toggle('hidden', !hasCT());
+
   $('#exErr').textContent = ''; $('#exInfo').textContent = ''; $('#exportDlg').classList.remove('hidden');
 };
 $('#exClose').onclick = () => $('#exportDlg').classList.add('hidden');
@@ -2945,6 +2955,74 @@ $('#exGo').onclick = async () => {
     window.__lastExport = html;
   } catch (err) { console.error(err); setBusy(false); toast('Не получилось экспортировать: ' + (err.message || err)); }
 };
+
+/* ---------------- STL export (1.0.7): модели текущего шага ---------------- */
+function stlBinary(parts) { // parts: [{g:{pos,idx}, M}] → двоичный STL
+  let nt = 0; for (const p of parts) nt += p.g.idx.length / 3; const buf = new ArrayBuffer(84 + nt * 50), dv = new DataView(buf);
+  const hdr = 'Setups STL · @katya_skorobogatko'; for (let i = 0; i < 80; i++) dv.setUint8(i, i < hdr.length ? hdr.charCodeAt(i) & 127 : 32); dv.setUint32(80, nt, true); let o = 84;
+  for (const { g, M } of parts) { const P = g.pos, I = g.idx; const n = P.length / 3, W = new Float32Array(P.length);
+    for (let v = 0; v < n; v++) { const q = M ? M4.pt(M, [P[v * 3], P[v * 3 + 1], P[v * 3 + 2]]) : [P[v * 3], P[v * 3 + 1], P[v * 3 + 2]]; W[v * 3] = q[0]; W[v * 3 + 1] = q[1]; W[v * 3 + 2] = q[2]; }
+    for (let t = 0; t < I.length; t += 3) { const a = I[t] * 3, b = I[t + 1] * 3, c = I[t + 2] * 3;
+      const ux = W[b] - W[a], uy = W[b + 1] - W[a + 1], uz = W[b + 2] - W[a + 2], vx = W[c] - W[a], vy = W[c + 1] - W[a + 1], vz = W[c + 2] - W[a + 2];
+      let nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx; const L = Math.hypot(nx, ny, nz) || 1;
+      dv.setFloat32(o, nx / L, true); dv.setFloat32(o + 4, ny / L, true); dv.setFloat32(o + 8, nz / L, true); o += 12;
+      for (const k of [a, b, c]) { dv.setFloat32(o, W[k], true); dv.setFloat32(o + 4, W[k + 1], true); dv.setFloat32(o + 8, W[k + 2], true); o += 12; } dv.setUint16(o, 0, true); o += 2; } }
+  return new Uint8Array(buf); }
+const CRC_T = (() => { const t = new Uint32Array(256); for (let n = 0; n < 256; n++) { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xEDB88320 ^ (c >>> 1) : c >>> 1; t[n] = c >>> 0; } return t; })();
+function crc32(u8) { let c = 0xFFFFFFFF; for (let i = 0; i < u8.length; i++) c = CRC_T[(c ^ u8[i]) & 255] ^ (c >>> 8); return (c ^ 0xFFFFFFFF) >>> 0; }
+function zipStore(files) { // без сжатия; имена в UTF-8
+  const enc = new TextEncoder(), parts = [], cen = []; let off = 0;
+  for (const f of files) { const nm = enc.encode(f.name), crc = crc32(f.data), h = new DataView(new ArrayBuffer(30));
+    h.setUint32(0, 0x04034b50, true); h.setUint16(4, 20, true); h.setUint16(6, 0x0800, true); h.setUint32(14, crc, true); h.setUint32(18, f.data.length, true); h.setUint32(22, f.data.length, true); h.setUint16(26, nm.length, true);
+    parts.push(new Uint8Array(h.buffer), nm, f.data); const c = new DataView(new ArrayBuffer(46));
+    c.setUint32(0, 0x02014b50, true); c.setUint16(4, 20, true); c.setUint16(6, 20, true); c.setUint16(8, 0x0800, true); c.setUint32(16, crc, true); c.setUint32(20, f.data.length, true); c.setUint32(24, f.data.length, true); c.setUint16(28, nm.length, true); c.setUint32(42, off, true);
+    cen.push(new Uint8Array(c.buffer), nm); off += 30 + nm.length + f.data.length; }
+  let cl = 0; for (const c of cen) cl += c.length; const e = new DataView(new ArrayBuffer(22)); e.setUint32(0, 0x06054b50, true); e.setUint16(8, files.length, true); e.setUint16(10, files.length, true); e.setUint32(12, cl, true); e.setUint32(16, off, true);
+  return new Blob([...parts, ...cen, new Uint8Array(e.buffer)], { type: 'application/zip' }); }
+function gumAt(jaw, t) { // десна на шаге t — так же, как на экране
+  const d = jaw.data; if (!d.gums || !d.gums.some(Boolean)) return null; const [k, f] = stageFloat(jaw, t); let A = nearestGum(d, k), B = f > 0 ? (d.gums[k + 1] || A) : A; const ref = d.gums.find(Boolean);
+  if (d.gumMismatch || (jaw.buf && jaw.buf.gumRef && A.pos.length !== jaw.buf.gumRef.pos.length)) A = (jaw.buf && jaw.buf.gumRef) || ref; if (!B || B.pos.length !== A.pos.length) B = A;
+  if (A === B || f === 0) return { pos: A.pos, idx: A.idx }; const P = new Float32Array(A.pos.length); for (let q = 0; q < P.length; q++) P[q] = A.pos[q] + (B.pos[q] - A.pos[q]) * f; return { pos: P, idx: A.idx }; }
+async function exportStl() {
+  const o = { all: true, gum: $('#stlGum').checked, att: $('#stlAtt').checked, sep: false, ct: $('#stlCt').checked && hasCT() };
+  const base = (S.info.patient || $('#caseTitle').value || 'план').replace(/[\\/:*?"<>|]+/g, ' ').trim(); const files = [];
+  const jaws = S.jaws.filter(j => S.show[j.kind]); if (!jaws.length) throw new Error('на экране нет ни одной челюсти');
+  if (o.all && o.gum) { setBusy(true, 'STL моделей', 0.05, 'читаю десны всех шагов…'); await ensureAllGums(); }
+  const p2 = n => String(n).padStart(2, '0');
+  // модель челюсти в момент t: зубы (с вырезками этого шага), аттачменты keys (или аттачменты шага), десна
+  const model = (jaw, t, keys) => { const d = jaw.data, [sk0, sf0] = stageFloat(jaw, t), kk = sf0 > 0.5 ? sk0 + 1 : sk0; const parts = [], teeth = [];
+    for (const [i, t0] of d.teeth) { const m = toothMatrix(jaw, i, t); if (!m) continue; const vi = d.stageVar && d.stageVar[kk] ? d.stageVar[kk].get(i) : 0; const g = vi && d.tvar && d.tvar.get(i) && d.tvar.get(i)[vi] || t0.geom; parts.push({ g, M: m }); teeth.push({ i, g, M: m }); }
+    if (o.att || keys) for (const key of keys || d.stageAttach[kk] || []) { const a = d.attach.get(key); if (!a || a.negative) continue; const m = toothMatrix(jaw, a.tooth, t); if (m) parts.push({ g: a.geom, M: m }); }
+    if (o.gum) { const g = gumAt(jaw, t); if (g) parts.push({ g, M: null }); } return { parts, teeth }; };
+  let done = 0; const total = jaws.reduce((a, j) => a + (o.all ? j.data.stages.length * 2 : 1), 0);
+  const tick = async txt => { done++; setBusy(true, 'STL моделей', 0.1 + 0.85 * done / total, txt); await new Promise(r => setTimeout(r, 0)); };
+  for (const jaw of jaws) { const d = jaw.data, jn = jaw.kind === 'upper' ? 'верхняя' : 'нижняя';
+    if (o.all) { const dir = `${base} — ${jn} челюсть/`;
+      for (const n of d.stages) { files.push({ name: `${dir}${jn} — шаг ${p2(n)}.stl`, data: stlBinary(model(jaw, n).parts) }); await tick(`${jn}: шаг ${p2(n)}`); }
+      // шаблон аттачментов — только на шагах, где меняется набор самих аттачментов (вырезки под кнопки и прочие отрицательные не считаются)
+      // Maestro от шага к шагу переименовывает файлы аттачментов, поэтому сравниваются сами аттачменты: зуб, центр (допуск 0,3 мм) и размер
+      const geoA = new Map(); const sig = key => { if (geoA.has(key)) return geoA.get(key); const a = d.attach.get(key), P = a.geom.pos, n = P.length / 3; const c = [0, 0, 0], lo = [1e9, 1e9, 1e9], hi = [-1e9, -1e9, -1e9];
+        for (let v = 0; v < P.length; v += 3) for (let q = 0; q < 3; q++) { c[q] += P[v + q] / n; lo[q] = Math.min(lo[q], P[v + q]); hi[q] = Math.max(hi[q], P[v + q]); } const r = { t: a.tooth, c, s: hi.map((v, q) => v - lo[q]) }; geoA.set(key, r); return r; };
+      const same = (x, y) => x.t === y.t && Math.hypot(x.c[0] - y.c[0], x.c[1] - y.c[1], x.c[2] - y.c[2]) < 0.3 && x.s.every((v, q) => Math.abs(v - y.s[q]) < 0.3);
+      const posK = k => (d.stageAttach[k] || []).filter(key => { const a = d.attach.get(key); return a && !a.negative; });
+      const differ = (A, B) => A.length !== B.length || A.some(x => !B.some(y => same(sig(x), sig(y)))) || B.some(y => !A.some(x => same(sig(x), sig(y))));
+      let prevK = [];
+      for (let k = 0; k < d.stages.length; k++) { const cur = posK(k); if (cur.length && differ(cur, prevK)) { const n = d.stages[k];
+          files.push({ name: `${dir}${jn} — шаблон ${p2(n)}.stl`, data: stlBinary(model(jaw, n, cur).parts) }); await tick(`${jn}: шаблон ${p2(n)}`); } prevK = cur; } }
+    else { const t = jawT(jaw), st = Math.round(t), m = model(jaw, t); files.push({ name: `${base} — ${jn} челюсть — шаг ${p2(st)}.stl`, data: stlBinary(m.parts) });
+      if (o.sep) for (const x of m.teeth) files.push({ name: `зубы отдельно/${jn} — шаг ${p2(st)} — зуб ${fdi(jaw.kind, x.i)}.stl`, data: stlBinary([x]) }); await tick(jn); }
+    if (o.ct && jaw.ct) { const t = o.all ? d.stages[0] : jawT(jaw), rp = []; for (const [i, g] of jaw.ct.roots) { const m = toothMatrix(jaw, i, t); if (m) rp.push({ g, M: m }); } for (const g of jaw.ct.loose) rp.push({ g, M: null });
+      if (rp.length) files.push({ name: `${base} — ${jn} — корни КЛКТ — шаг ${p2(Math.round(t))}.stl`, data: stlBinary(rp) });
+      if (jaw.ct.bone) files.push({ name: `${base} — ${jn} — кость КЛКТ.stl`, data: stlBinary([{ g: jaw.ct.bone, M: null }]) }); } }
+  setBusy(true, 'STL моделей', 0.97, 'собираю ZIP…'); await new Promise(r => setTimeout(r, 0));
+  const name = o.all ? `${base} — STL все шаги и шаблоны.zip` : `${base} — STL шаг ${jaws.map(j => p2(Math.round(jawT(j)))).filter((v, i, a) => a.indexOf(v) === i).join('-')}.zip`, blob = zipStore(files);
+  let dl = null; try { if (window.claude && window.claude.use) dl = await window.claude.use('downloads'); } catch (e) { dl = null; }
+  if (dl) await dl.save({ filename: name, data: new Uint8Array(await blob.arrayBuffer()) });
+  else { const url = URL.createObjectURL(blob); const a = document.createElement('a'); a.href = url; a.download = name; document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(url), 60000); }
+  return { name, size: blob.size, n: files.length }; }
+$('#stlGo').onclick = async () => { $('#exportDlg').classList.add('hidden'); setBusy(true, 'STL моделей', 0.3, 'собираю модели шага…');
+  try { await new Promise(r => setTimeout(r, 30)); const r = await exportStl(); setBusy(false); toast(`Сохранено: «${r.name}» — ${r.n} файл(ов), ${(r.size / 1048576).toFixed(1)} МБ.`); }
+  catch (err) { console.error(err); setBusy(false); toast('Не получилось сохранить STL: ' + (err.message || err)); } };
 // публикация ссылкой удалена: планы не выкладываются в интернет; стираем сохранённый ранее пароль публикации
 try { localStorage.removeItem('av_key'); localStorage.removeItem('av_site'); } catch (e) { }
 
