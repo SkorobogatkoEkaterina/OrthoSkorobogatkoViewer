@@ -406,6 +406,7 @@ input[type=range].rng{accent-color:var(--purple);width:160px}
     <input type="file" id="slotInput" hidden>
     <input type="file" id="chkInput" accept=".stl,.ply,.obj" hidden>
   </div>
+  <div id="biteLbl" class="hidden" style="position:fixed;top:96px;left:calc(50% + 12px);z-index:5;background:#fff;border-radius:12px;padding:6px 12px;font:600 13px system-ui,sans-serif;color:#231B4B;box-shadow:0 2px 10px rgba(35,27,75,.12);pointer-events:none">Прикус пациента по контрольному скану · окклюзионные контакты</div>
   <div id="dropAll" class="hidden">Отпустите файлы — разложу их по местам</div>
 
   <div id="busy" class="hidden"><div class="busycard card"><b id="busyTitle">Открываю кейс…</b><div class="bar"><div id="busyBar"></div></div><span id="busyText"></span></div></div>
@@ -1184,7 +1185,8 @@ function viewMatrix() {
   const s = norm(cross(f, up)), u = cross(s, f); const eye = cam.target.map((v, k) => v + e[k] * cam.dist);
   return new Float32Array([s[0], u[0], -f[0], 0, s[1], u[1], -f[1], 0, s[2], u[2], -f[2], 0, -dot(s, eye), -dot(u, eye), dot(f, eye), 1]);
 }
-function projMatrix() { const a = canvas.width / Math.max(1, canvas.height), h = cam.halfH, w = h * a, n = 1, f = cam.dist * 2 + 600; return new Float32Array([1 / w, 0, 0, 0, 0, 1 / h, 0, 0, 0, 0, -2 / (f - n), 0, 0, 0, -(f + n) / (f - n), 1]); }
+let VF = 1; // 1.0.9: доля ширины холста под план (справа — прикус по скану)
+function projMatrix() { const a = canvas.width * VF / Math.max(1, canvas.height), h = cam.halfH, w = h * a, n = 1, f = cam.dist * 2 + 600; return new Float32Array([1 / w, 0, 0, 0, 0, 1 / h, 0, 0, 0, 0, -2 / (f - n), 0, 0, 0, -(f + n) / (f - n), 1]); }
 function nm3(mv) { return new Float32Array([mv[0], mv[1], mv[2], mv[4], mv[5], mv[6], mv[8], mv[9], mv[10]]); }
 
 /* ============================================================
@@ -1262,8 +1264,10 @@ function markerModel(m, t) {
 }
 function draw() {
   needDraw = false; resize();
+  const split = !!(S.show.bite && S.bite); VF = split ? 0.5 : 1; { const bl = $('#biteLbl'); if (bl) bl.classList.toggle('hidden', !split); }
   gl.viewport(0, 0, canvas.width, canvas.height); gl.clearColor(0, 0, 0, 0); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
   if (!S.jaws.length) return;
+  if (split) gl.viewport(0, 0, Math.floor(canvas.width / 2), canvas.height);
   VM = viewMatrix(); PM = projMatrix();
   gl.useProgram(prog); gl.uniformMatrix4fv(loc.uProj, false, PM); gl.disable(gl.BLEND); gl.depthMask(true);
   const t = S.t, ct = hasCT();
@@ -1321,9 +1325,32 @@ function draw() {
     if (S.show.bone) for (const jaw of S.jaws) { if (!S.show[jaw.kind] || !jaw.buf.bone) continue; drawBuf(jaw.buf.bone, IDM, COLORS.bone, S.boneAlpha, .05); }
     gl.depthMask(true); gl.disable(gl.BLEND);
   }
+  if (split) drawBite();
   updateLabels();
   if ((S.show.occ || S.show.prox) && !S.playing && (!S.occ || S.occ.t !== Math.round(t))) scheduleOcc();
 }
+/* 1.0.9: правое окно — модели контрольного скана в прикусе пациента (как отсканированы), с окклюзионными контактами.
+   Камера общая с планом: оба окна вращаются вместе. Скан ставится в систему плана по совмещению верхней челюсти,
+   нижняя — в том положении относительно верхней, в каком её отсканировали. */
+function drawBite() { const B = S.bite; const W = Math.floor(canvas.width / 2);
+  gl.viewport(W, 0, canvas.width - W, canvas.height); gl.enable(gl.SCISSOR_TEST); gl.scissor(W, 0, canvas.width - W, canvas.height); gl.clearColor(0.965, 0.96, 0.985, 1); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT); gl.disable(gl.SCISSOR_TEST);
+  gl.useProgram(prog); gl.uniformMatrix4fv(loc.uProj, false, PM); gl.disable(gl.BLEND); gl.depthMask(true);
+  for (const k of ['upper', 'lower']) { const b = B[k]; if (!b || !S.show[k]) continue; drawBuf(b.buf, IDM, [0.93, 0.91, 0.88], 1, 0.3, S.show.biteOcc !== false ? b.col : null); }
+  gl.viewport(0, 0, canvas.width, canvas.height); }
+// контакты между двумя сканами: знаковое расстояние до поверхности другой челюсти (по нормали), цвета — как у окклюзионных контактов
+function buildBite() { if (S.bite) { for (const b of Object.values(S.bite)) if (b && b.buf) { freeBuf(b.buf); gl.deleteBuffer(b.col); } } S.bite = null;
+  const C = S.check; if (!C || !C.jaws.upper || !C.jaws.lower || !C.jaws.upper.raw || !C.jaws.lower.raw) return false;
+  const F = C.jaws.upper.F; const G = {};
+  for (const k of ['upper', 'lower']) { const r = C.jaws[k].raw; const pos = M4.applyToArray(F, r.pos); const g = { pos, idx: r.idx, nrm: computeNormals(pos, r.idx) }; orientOutward(g); G[k] = g; }
+  const T = Math.max(S.occT || 0.3, 0.3), R2 = Math.max(T, 0.6) ** 2; const out = {}; let near = 0;
+  const grids = { upper: new Grid(G.upper.pos, 1.0), lower: new Grid(G.lower.pos, 1.0) }, bnd = { upper: boundaryMask(G.upper), lower: boundaryMask(G.lower) };
+  for (const k of ['upper', 'lower']) { const A = G[k], o = k === 'upper' ? 'lower' : 'upper', O = G[o], gr = grids[o]; const nv = A.pos.length / 3, col = new Uint8Array(nv * 3); const base = [237, 232, 224];
+    for (let v = 0; v < nv; v++) { const x = A.pos[v * 3], y = A.pos[v * 3 + 1], z = A.pos[v * 3 + 2]; let c = base; const d2 = gr.nearest(x, y, z, 1);
+      if (d2 < R2) { const j = gr.i, q = j * 3; const pl = (x - O.pos[q]) * O.nrm[q] + (y - O.pos[q + 1]) * O.nrm[q + 1] + (z - O.pos[q + 2]) * O.nrm[q + 2]; let sd = pl < 0 ? -Math.sqrt(d2) : Math.sqrt(d2); if (sd < 0 && (bnd[o][j] || pl * pl < 0.5 * d2)) sd = Math.sqrt(d2);
+        if (sd <= T) { near++; const cc = occColor(sd, T); const f = sd < 0 ? 1 : Math.min(1, 1.15 - sd / T * 0.5); c = base.map((w, i) => w + (cc[i] - w) * f); } }
+      col[v * 3] = c[0]; col[v * 3 + 1] = c[1]; col[v * 3 + 2] = c[2]; }
+    const cb = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, cb); gl.bufferData(gl.ARRAY_BUFFER, col, gl.STATIC_DRAW); out[k] = { buf: upload(A), col: cb }; }
+  S.bite = out; S.bite.near = near; return true; }
 function mix(a, b, f) { return a.map((v, k) => v + (b[k] - v) * f); }
 
 /* ---------------- occlusal contacts ---------------- */
@@ -1543,7 +1570,7 @@ function screwClearTxt(m) { const c = getCx().clear.find(x => x.id === m.id); if
 
 /* ---------------- labels (tooth numbers, IPR) ---------------- */
 const labelPool = [], iprPool = [];
-function project(p) { const v = M4.pt(VM, p); return [(v[0] * PM[0] + 1) / 2 * canvas.clientWidth, (1 - (v[1] * PM[5] + 1) / 2) * canvas.clientHeight, v[2]]; }
+function project(p) { const v = M4.pt(VM, p); return [(v[0] * PM[0] + 1) / 2 * canvas.clientWidth * VF, (1 - (v[1] * PM[5] + 1) / 2) * canvas.clientHeight, v[2]]; }
 function updateLabels() {
   if (S.drawing) drawPreview();
   let li = 0, ii = 0; const host = $('#labels');
@@ -1622,9 +1649,9 @@ function setView(v) {
 
 /* ---------------- picking (for markers) ---------------- */
 function screenRay(cx, cy) {
-  const rect = canvas.getBoundingClientRect(); const nx = ((cx - rect.left) / rect.width) * 2 - 1, ny = 1 - ((cy - rect.top) / rect.height) * 2;
+  const rect = canvas.getBoundingClientRect(); const nx = ((cx - rect.left) / (rect.width * VF)) * 2 - 1, ny = 1 - ((cy - rect.top) / rect.height) * 2;
   const V = viewMatrix(); const right = [V[0], V[4], V[8]], up = [V[1], V[5], V[9]], back = [V[2], V[6], V[10]];
-  const a = canvas.width / Math.max(1, canvas.height); const xv = nx * cam.halfH * a, yv = ny * cam.halfH;
+  const a = canvas.width * VF / Math.max(1, canvas.height); const xv = nx * cam.halfH * a, yv = ny * cam.halfH;
   const eye = cam.target.map((v, k) => v + back[k] * cam.dist);
   return { o: eye.map((v, k) => v + right[k] * xv + up[k] * yv), d: back.map(v => -v) };
 }
@@ -1856,6 +1883,7 @@ function renderChips() {
   if (S.jaws.some(j => j.ct && j.ct.bone)) items.push(['bone', 'Кость']);
   if (S.marks.length || S.links.length) items.push(['marks', 'Элементы']);
   if (S.check) items.push(['dev', 'Отклонение от плана'], ['scan', 'Контрольный скан']);
+  if (S.check && S.check.jaws.upper && S.check.jaws.lower && S.check.jaws.upper.raw && S.check.jaws.lower.raw) items.push(['bite', 'Прикус по скану']); // 1.0.9
   items.push(['cx', 'Сложные движения'], ['nums', 'Номера зубов'], ['ghost', 'Исходное положение']);
   if (S.jaws.some(j => j.data.ipr.length) || S.autoIpr.length) items.push(['ipr', 'IPR на модели']);
   $('#chips').innerHTML = items.map(([k, n]) => `<button class="chip ${S.show[k] ? 'on' : ''}" data-k="${k}"><i></i>${n}</button>`).join('') + '<span id="bgLoad"></span><a class="insta credit-mini" href="https://www.instagram.com/katya_skorobogatko/" target="_blank" rel="noopener" title="Автор просмотрщика — Екатерина Скоробогатько"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="5"/><circle cx="12" cy="12" r="4"/><circle cx="17.5" cy="6.5" r="1" fill="currentColor"/></svg>@katya_skorobogatko</a>';
@@ -1866,6 +1894,7 @@ $('#chips').addEventListener('click', e => {
   if (k === 'prox') { S.occ = null; if (S.show.prox && !S.panelOpen) { S.tab = 'ipr'; syncTabs(); openPanel(true); } }
   if (k === 'occ' && S.show.occ) { S.occ = null; if (!S.panelOpen) { S.tab = 'occ'; syncTabs(); openPanel(true); } }
   if (k === 'cx' && S.show.cx && !S.panelOpen) { S.tab = 'cx'; syncTabs(); openPanel(true); }
+  if (k === 'bite' && S.show.bite) { if (!S.bite) { setBusy(true, 'Прикус по скану', 0.4, 'считаю контакты между сканами'); setTimeout(() => { try { if (!buildBite()) { S.show.bite = false; toast('Нужны контрольные сканы обеих челюстей'); } else { showCheckSteps(); if (S.bite.near < 50) toast('Сканы почти не касаются — проверьте, что верхний и нижний сканы выгружены в прикусе'); } } finally { setBusy(false); renderChips(); requestDraw(); } }, 30); return; } showCheckSteps(); }
   renderChips(); requestDraw();
 });
 document.querySelectorAll('#views button').forEach(b => b.onclick = () => setView(b.dataset.v));
@@ -2734,6 +2763,12 @@ function icpLocal(src, grid, iters, r, trim) {
 const rtTo4 = (R, t) => new Float32Array([R[0], R[3], R[6], 0, R[1], R[4], R[7], 0, R[2], R[5], R[8], 0, t[0], t[1], t[2], 1]);
 function showCheckSteps() { const C = S.check; if (!C) return; const L = {}; for (const [k, c] of Object.entries(C.jaws)) L[k] = c.step;
   const v = Object.values(L); S.t = Math.max(...v); S.jawLock = v.length > 1 && v.some(x => x !== v[0]) ? L : null; updateStepUI(); requestDraw(); }
+// окраска запланированных коронок шага по расстоянию до скана (после загрузки сохранённого файла)
+function devCols(jaw, step, scanPos) { const grid = new Grid(scanPos, 0.5), col = new Map();
+  for (const [i, t] of jaw.data.teeth) { const m = toothMatrix(jaw, i, step); if (!m) continue; const p = M4.applyToArray(m, t.geom.pos), nv = p.length / 3, a = new Uint8Array(nv * 3);
+    for (let v = 0; v < nv; v++) { const d = grid.nearest(p[v * 3], p[v * 3 + 1], p[v * 3 + 2], 2); const cc = devColor(d === Infinity ? 1 : Math.sqrt(d)); a[v * 3] = cc[0]; a[v * 3 + 1] = cc[1]; a[v * 3 + 2] = cc[2]; }
+    const b = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, b); gl.bufferData(gl.ARRAY_BUFFER, a, gl.STATIC_DRAW); col.set(i, b); }
+  return col; }
 async function runCheck() {
   const out = { step: null, jaws: {} };
   for (const k of ['upper', 'lower']) {
@@ -2752,7 +2787,7 @@ async function runCheck() {
     // scan into plan frame: x = R^T (s - t)
     const Rt = [reg.R[0], reg.R[3], reg.R[6], reg.R[1], reg.R[4], reg.R[7], reg.R[2], reg.R[5], reg.R[8]];
     const inv = rtTo4(Rt, r9v(Rt, reg.t).map(v => -v));
-    let scan = M4.applyToArray(inv, raw.pos);
+    let scan = M4.applyToArray(inv, raw.pos); let Fm = inv; // 1.0.9: Fm — из координат сканера в систему плана
     setBusy(true, null, 0.72, 'Сравниваю зубы');
     let grid = new Grid(scan, 0.5);
     const perTooth = () => {
@@ -2776,7 +2811,7 @@ async function runCheck() {
     // move the scan (not the plan): fit stable crowns → scan, then bring the scan back by the inverse
     const g = icpLocal(stab, grid, 30, 2, 0.85);
     const gRt = [g.R[0], g.R[3], g.R[6], g.R[1], g.R[4], g.R[7], g.R[2], g.R[5], g.R[8]];
-    scan = M4.applyToArray(rtTo4(gRt, r9v(gRt, g.t).map(v => -v)), scan);
+    { const G2 = rtTo4(gRt, r9v(gRt, g.t).map(v => -v)); scan = M4.applyToArray(G2, scan); Fm = M4.mul(G2, Fm); }
     grid = new Grid(scan, 0.5);
     pt = perTooth();
     // stable-teeth residual as quality
@@ -2799,18 +2834,18 @@ async function runCheck() {
       teeth.push({ i, dist, ang, track, weak: r.cover < 0.5 });
     }
     // colours: distance from each planned crown vertex to the scan
-    const col = new Map();
+    const col = new Map(), colA = new Map();
     for (const [i, c] of crowns) {
       const nv = c.p.length / 3, a = new Uint8Array(nv * 3);
       for (let v = 0; v < nv; v++) { const d = grid.nearest(c.p[v * 3], c.p[v * 3 + 1], c.p[v * 3 + 2], 2); const cc = devColor(d === Infinity ? 1 : Math.sqrt(d)); a[v * 3] = cc[0]; a[v * 3 + 1] = cc[1]; a[v * 3 + 2] = cc[2]; }
-      const b = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, b); gl.bufferData(gl.ARRAY_BUFFER, a, gl.STATIC_DRAW); col.set(i, b);
+      const b = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, b); gl.bufferData(gl.ARRAY_BUFFER, a, gl.STATIC_DRAW); col.set(i, b); colA.set(i, a);
     }
     const sg = { pos: scan, idx: raw.idx, nrm: computeNormals(scan, raw.idx) };
-    out.jaws[k] = { step, col, teeth, median: sres[Math.floor(sres.length / 2)] || 0, buf: upload(sg) };
+    out.jaws[k] = { step, col, colA, teeth, median: sres[Math.floor(sres.length / 2)] || 0, buf: upload(sg), sg, raw: { pos: raw.pos, idx: raw.idx }, F: Fm, file: f.name };
   }
   // replace previous result
   if (S.check) for (const c of Object.values(S.check.jaws)) { c.col.forEach(b => gl.deleteBuffer(b)); freeBuf(c.buf); }
-  S.check = out; S.show.dev = true; S.show.scan = true; S.show.occ = false;
+  S.check = out; S.show.dev = true; S.show.scan = true; S.show.occ = false; if (S.bite) buildBite(); S.show.bite = false;
   setBusy(false); stop(); showCheckSteps(); renderChips(); renderPanel(); requestDraw();
   toast(`Скан наложен: ${Object.entries(out.jaws).map(([k, c]) => (k === 'upper' ? 'верх — шаг ' : 'низ — шаг ') + c.step).join(', ')}. Зубы окрашены по отклонению от плана.`);
 }
@@ -2891,6 +2926,8 @@ async function buildExport(mode, withBone, progress, lite) {
       for (const g of j.ct.loose) J.ct.loose.push(pk.geom(lg(g, 0.45)));
       if (withBone && j.ct.bone) J.ct.bone = pk.geom(lg(j.ct.bone, 1.0));
     }
+    // 1.0.9: результат наложения контрольного скана сохраняется в файле (скан в координатах сканера + совмещение + таблица)
+    { const C = S.check && S.check.jaws[j.kind]; if (C && C.raw) J.check = { step: C.step, median: C.median, teeth: C.teeth, file: C.file || '', F: [...C.F], raw: pk.geom(lite ? clusterGeom({ pos: C.raw.pos, idx: Uint32Array.from(C.raw.idx) }, 0.12).geom : { pos: C.raw.pos, idx: Uint32Array.from(C.raw.idx) }) }; }
     meta.jaws.push(J);
     progress(0.2 + 0.3 * meta.jaws.length / S.jaws.length, 'Упаковываю модели');
   }
@@ -2940,6 +2977,12 @@ async function loadEmbeddedText(b64) {
     jaws.push({ kind: J.kind, data, ct });
   }
   S.jaws = jaws; S.jaws.forEach(buildBuffers);
+  { const chk = { step: null, jaws: {} }; // 1.0.9: наложение контрольного скана из файла
+    for (const J of meta.jaws) { if (!J.check) continue; const jaw = S.jaws.find(x => x.kind === J.kind); if (!jaw) continue;
+      const raw = unpackGeom(buf, J.check.raw), F = new Float32Array(J.check.F), pos = M4.applyToArray(F, raw.pos); const sg = { pos, idx: raw.idx, nrm: computeNormals(pos, raw.idx) };
+      chk.jaws[J.kind] = { step: J.check.step, col: devCols(jaw, J.check.step, pos), teeth: J.check.teeth, median: J.check.median, buf: upload(sg), sg, raw: { pos: raw.pos, idx: raw.idx }, F, file: J.check.file };
+      S.chkSteps[J.kind] = J.check.step; if (chk.step == null) chk.step = J.check.step; }
+    if (Object.keys(chk.jaws).length) { S.check = chk; S.show.dev = true; S.show.scan = true; } }
   S.info = meta.info || S.info; S._defaultTitle = meta.title;
   $('#fPatient').value = S.info.patient || ''; $('#fDoctor').value = S.info.doctor || ''; $('#fComment').value = S.info.comment || '';
   S.marks = meta.marks || []; for (const m of S.marks) m.place = computePlace(m);
@@ -2950,6 +2993,7 @@ async function loadEmbeddedText(b64) {
   setBusy(false); $('#start').classList.add('hidden');
   await new Promise(r => requestAnimationFrame(r));
   showCase([], meta.show);
+  if (S.check) { S.show.dev = true; S.show.scan = true; showCheckSteps(); renderChips(); } // 1.0.9: открываем на шаге наложения
   if (S.readonly) $('#tools').classList.add('hidden');
 }
 $('#exportBtn').onclick = () => {
