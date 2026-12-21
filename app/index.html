@@ -499,6 +499,11 @@ function parseCase(text) {
       attachments: [...el.children].filter(c => c.tagName === 'ATTACHMENT').map(a => ({
         file: kid(a, 'filename').textContent.trim(),
         negative: kid(a, 'negative') ? kid(a, 'negative').textContent.trim() === 'true' : false
+      })),
+      // 1.0.8: номера (метки) Maestro — LABEL у зуба, на каждом шаге свой файл label_XX.ply
+      labels: [...el.children].filter(c => c.tagName === 'LABEL' && kid(c, 'filename')).map(a => ({
+        file: kid(a, 'filename').textContent.trim(),
+        negative: kid(a, 'negative') ? kid(a, 'negative').textContent.trim() === 'true' : false
       }))
     };
   }
@@ -901,6 +906,18 @@ async function loadJaw(zip, progress) {
       if (si < 0) { const L = templAttach[s.n] || (templAttach[s.n] = []); if (!L.includes(hit.key)) L.push(hit.key); }
     }
   }
+  // 1.0.8: номера Maestro (метки) — у каждого шага и шаблона свои; двигаются вместе со своим зубом
+  const stageLabel = stages.map(() => []), templLabel = {};
+  for (const s of all) {
+    const si = s.kind === 'template' ? -1 : stages.indexOf(s);
+    for (const t of Object.values(s.case.teeth)) for (const a of t.labels || []) {
+      const u8 = await zip.get(s.dir + a.file); if (!u8) continue;
+      const raw = parseMesh(a.file, u8); const pos = M4.applyToArray(M4.invRigid(t.matrix || ident), raw.pos);
+      const key = 'label:' + (si < 0 ? 'T' : 'S') + s.n + ':' + t.i + ':' + a.file; const lg = { pos, idx: raw.idx, nrm: computeNormals(pos, raw.idx) }; orientOutward(lg);
+      attach.set(key, { tooth: t.i, negative: a.negative, label: true, geom: lg });
+      if (si >= 0) stageLabel[si].push(key); else (templLabel[s.n] || (templLabel[s.n] = [])).push(key);
+    }
+  }
   progress((done += 3) / total);
   // gums: first stage now, others in background
   const gumFiles = stages.map(s => s.case.gum && zip.names.includes(s.dir + s.case.gum) ? s.dir + s.case.gum : null);
@@ -921,7 +938,7 @@ async function loadJaw(zip, progress) {
     x.pa = near(A, B.centroid); x.pb = near(B, A.centroid);
   }
   let ys = 0; for (const t of teeth.values()) ys += t.U[1];
-  return { file: zip.name, zip, stages: stages.map(s => s.n), templates: templates.map(s => s.n), templAttach, teeth, mats, attach, stageAttach, tvar, stageVar, gums, gumFiles, ipr, guessKind: ys > 0 ? 'upper' : 'lower' };
+  return { file: zip.name, zip, stages: stages.map(s => s.n), templates: templates.map(s => s.n), templAttach, stageLabel, templLabel, teeth, mats, attach, stageAttach, tvar, stageVar, gums, gumFiles, ipr, guessKind: ys > 0 ? 'upper' : 'lower' };
 }
 // background gum loading
 async function loadGumsInBackground() {
@@ -1179,7 +1196,7 @@ const S = {
   boneAlpha: 0.35, occT: 0.2, view: 'front', sel: null, tab: 'mv', mvMode: 'total', panelOpen: false,
   info: { patient: '', doctor: '', comment: '' }, marks: [], links: [], autoIpr: [], autoRows: null, iprMin: 0.1, placing: null, occ: null
 };
-const COLORS = { tooth: [0.955, 0.94, 0.905], gum: [0.86, 0.50, 0.55], att: [0.05, 0.71, 0.91], attNeg: [0.55, 0.45, 0.85], ghost: [0.21, 0.14, 0.58], sel: [0.90, 0.08, 0.35], root: [0.86, 0.77, 0.68], bone: [0.93, 0.90, 0.84] };
+const COLORS = { label: [0.13, 0.66, 0.30], tooth: [0.955, 0.94, 0.905], gum: [0.86, 0.50, 0.55], att: [0.05, 0.71, 0.91], attNeg: [0.55, 0.45, 0.85], ghost: [0.21, 0.14, 0.58], sel: [0.90, 0.08, 0.35], root: [0.86, 0.77, 0.68], bone: [0.93, 0.90, 0.84] };
 const hasCT = () => S.jaws.some(j => j.ct && (j.ct.bone || j.ct.roots.size));
 
 function stageFloat(jaw, t) {
@@ -1269,6 +1286,7 @@ function draw() {
     if (S.show.att) {
       const [k, f] = stageFloat(jaw, t); const kk = f > 0.5 ? k + 1 : k;
       for (const key of d.stageAttach[kk] || []) { const a = d.attach.get(key), m = toothMatrix(jaw, a.tooth, t); if (!m) continue; drawBuf(jaw.buf.att.get(key), m, a.negative ? COLORS.attNeg : COLORS.att, 1, .5); }
+      for (const key of (d.stageLabel && d.stageLabel[kk]) || []) { const a = d.attach.get(key); if (!a) continue; const m = toothMatrix(jaw, a.tooth, t); if (!m) continue; drawBuf(jaw.buf.att.get(key), m, COLORS.label, 1, .5); } // 1.0.8: номера Maestro
     }
   }
   if (S.show.marks) for (const mk of S.marks) {
@@ -2841,12 +2859,12 @@ async function buildExport(mode, withBone, progress, lite) {
   progress(0.05, 'Собираю десну по всем шагам'); await ensureAllGums();
   const pk = new Packer(), meta = { v: 1, mode, info: S.info, marks: S.marks.map(m => { const { place, _g, _gk, ...r } = m; return r; }), links: S.links.map(({ _cache, _sig, _open, ...r }) => r), autoIpr: S.autoIpr.map(({ pa, pb, ...r }) => r), maxT: S.maxT, show: { gum: S.show.gum, att: S.show.att, roots: S.show.roots, bone: S.show.bone, marks: S.show.marks, ipr: S.show.ipr }, boneAlpha: S.boneAlpha, title: $('#caseTitle').value, jaws: [] };
   for (const j of S.jaws) {
-    const d = j.data, J = { kind: j.kind, file: d.file, stages: d.stages, templates: d.templates, templAttach: d.templAttach || null, ipr: d.ipr, guessKind: d.guessKind, teeth: [], mats: [], attach: [], stageAttach: d.stageAttach, gums: null };
+    const d = j.data, J = { kind: j.kind, file: d.file, stages: d.stages, templates: d.templates, templAttach: d.templAttach || null, stageLabel: d.stageLabel || null, templLabel: d.templLabel || null, ipr: d.ipr, guessKind: d.guessKind, teeth: [], mats: [], attach: [], stageAttach: d.stageAttach, gums: null };
     for (const [i, t] of d.teeth) J.teeth.push({ i, center: t.center, U: t.U, P: t.P, D: t.D, label: t.label, centroid: t.centroid, g: pk.geom(lg(t.geom, 0.22)) });
     const ids = [...d.teeth.keys()]; const M = new Float32Array(d.stages.length * ids.length * 17);
     d.mats.forEach((mm, k) => ids.forEach((i, q) => { const o = (k * ids.length + q) * 17; const m = mm.get(i); M[o] = m ? 1 : 0; if (m) M.set(m, o + 1); }));
     J.mats = { ids, m: pk.add(M) };
-    for (const [key, a] of d.attach) J.attach.push({ key, tooth: a.tooth, negative: a.negative, g: pk.geom(lg(a.geom, 0.15)) });
+    for (const [key, a] of d.attach) J.attach.push({ key, tooth: a.tooth, negative: a.negative, label: !!a.label, g: pk.geom(lg(a.geom, a.label ? 0.05 : 0.15)) });
     J.tvar = []; if (d.tvar) for (const [i, vs] of d.tvar) J.tvar.push({ i, g: vs.map(g => g ? pk.geom(lg(g, 0.22)) : null) });
     J.stageVar = (d.stageVar || []).map(m => [...m]);
     let g0 = d.gums.find(Boolean), gumsX = d.gums;
@@ -2903,7 +2921,7 @@ async function loadEmbeddedText(b64) {
     for (const t of J.teeth) { const g = unpackGeom(buf, t.g); orientOutward(g); teeth.set(t.i, { i: t.i, geom: g, center: t.center, U: t.U, P: t.P, D: t.D, label: t.label, centroid: t.centroid }); }
     const M = new Float32Array(buf, J.mats.m[0], J.mats.m[1] / 4), ids = J.mats.ids;
     const mats = J.stages.map((_, k) => { const mm = new Map(); ids.forEach((i, q) => { const o = (k * ids.length + q) * 17; if (M[o]) mm.set(i, M.slice(o + 1, o + 17)); }); return mm; });
-    const attach = new Map(); for (const a of J.attach) { const g = unpackGeom(buf, a.g); orientOutward(g); attach.set(a.key, { tooth: a.tooth, negative: a.negative, geom: g }); }
+    const attach = new Map(); for (const a of J.attach) { const g = unpackGeom(buf, a.g); orientOutward(g); attach.set(a.key, { tooth: a.tooth, negative: a.negative, label: !!a.label, geom: g }); }
     const tvar = new Map(); for (const v of J.tvar || []) tvar.set(v.i, v.g.map(x => { if (!x) return null; const g = unpackGeom(buf, x); orientOutward(g); return g; }));
     const stageVar = J.stages.map((_, k) => new Map((J.stageVar || [])[k] || []));
     let gums = J.stages.map(() => null);
@@ -2916,7 +2934,7 @@ async function loadEmbeddedText(b64) {
         return { pos, idx: base.idx, nrm: computeNormals(pos, base.idx) };
       });
     }
-    const data = { file: J.file, zip: null, stages: J.stages, templates: J.templates, templAttach: J.templAttach || null, teeth, mats, attach, stageAttach: J.stageAttach, tvar, stageVar, gums, gumFiles: J.stages.map(() => null), ipr: J.ipr, guessKind: J.guessKind };
+    const data = { file: J.file, zip: null, stages: J.stages, templates: J.templates, templAttach: J.templAttach || null, stageLabel: J.stageLabel || null, templLabel: J.templLabel || null, teeth, mats, attach, stageAttach: J.stageAttach, tvar, stageVar, gums, gumFiles: J.stages.map(() => null), ipr: J.ipr, guessKind: J.guessKind };
     let ct = null;
     if (J.ct) { ct = { median: J.ct.median, note: J.ct.note, roots: new Map(), loose: [], bone: null }; for (const r of J.ct.roots) ct.roots.set(r.i, unpackGeom(buf, r.g)); for (const g of J.ct.loose) ct.loose.push(unpackGeom(buf, g)); if (J.ct.bone) ct.bone = unpackGeom(buf, J.ct.bone); }
     jaws.push({ kind: J.kind, data, ct });
@@ -2990,9 +3008,10 @@ async function exportStl() {
   if (o.all && o.gum) { setBusy(true, 'STL моделей', 0.05, 'читаю десны всех шагов…'); await ensureAllGums(); }
   const p2 = n => String(n).padStart(2, '0');
   // модель челюсти в момент t: зубы (с вырезками этого шага), аттачменты keys (или аттачменты шага), десна
-  const model = (jaw, t, keys) => { const d = jaw.data, [sk0, sf0] = stageFloat(jaw, t), kk = sf0 > 0.5 ? sk0 + 1 : sk0; const parts = [], teeth = [];
+  const model = (jaw, t, keys, labs) => { const d = jaw.data, [sk0, sf0] = stageFloat(jaw, t), kk = sf0 > 0.5 ? sk0 + 1 : sk0; const parts = [], teeth = [];
     for (const [i, t0] of d.teeth) { const m = toothMatrix(jaw, i, t); if (!m) continue; const vi = d.stageVar && d.stageVar[kk] ? d.stageVar[kk].get(i) : 0; const g = vi && d.tvar && d.tvar.get(i) && d.tvar.get(i)[vi] || t0.geom; parts.push({ g, M: m }); teeth.push({ i, g, M: m }); }
     if (o.att || keys) for (const key of keys || d.stageAttach[kk] || []) { const a = d.attach.get(key); if (!a || a.negative) continue; const m = toothMatrix(jaw, a.tooth, t); if (m) parts.push({ g: a.geom, M: m }); }
+    for (const key of labs || (d.stageLabel && d.stageLabel[kk]) || []) { const a = d.attach.get(key); if (!a || a.negative) continue; const m = toothMatrix(jaw, a.tooth, t); if (m) parts.push({ g: a.geom, M: m }); } // 1.0.8: номер шага (метка Maestro) — на модели
     if (o.gum) { const g = gumAt(jaw, t); if (g) parts.push({ g, M: null }); } return { parts, teeth }; };
   let done = 0; const total = jaws.reduce((a, j) => a + (o.all ? j.data.stages.length * 2 : 1), 0);
   const tick = async txt => { done++; setBusy(true, 'STL моделей', 0.1 + 0.85 * done / total, txt); await new Promise(r => setTimeout(r, 0)); };
@@ -3008,7 +3027,7 @@ async function exportStl() {
       const differ = (A, B) => A.length !== B.length || A.some(x => !B.some(y => same(sig(x), sig(y)))) || B.some(y => !A.some(x => same(sig(x), sig(y))));
       let prevK = [];
       for (let k = 0; k < d.stages.length; k++) { const cur = posK(k); if (cur.length && differ(cur, prevK)) { const n = d.stages[k];
-          files.push({ name: `${dir}${jn} — шаблон ${p2(n)}.stl`, data: stlBinary(model(jaw, n, cur).parts) }); await tick(`${jn}: шаблон ${p2(n)}`); } prevK = cur; } }
+          files.push({ name: `${dir}${jn} — шаблон ${p2(n)}.stl`, data: stlBinary(model(jaw, n, cur, d.templLabel && d.templLabel[n]).parts) }); await tick(`${jn}: шаблон ${p2(n)}`); } prevK = cur; } }
     else { const t = jawT(jaw), st = Math.round(t), m = model(jaw, t); files.push({ name: `${base} — ${jn} челюсть — шаг ${p2(st)}.stl`, data: stlBinary(m.parts) });
       if (o.sep) for (const x of m.teeth) files.push({ name: `зубы отдельно/${jn} — шаг ${p2(st)} — зуб ${fdi(jaw.kind, x.i)}.stl`, data: stlBinary([x]) }); await tick(jn); }
     if (o.ct && jaw.ct) { const t = o.all ? d.stages[0] : jawT(jaw), rp = []; for (const [i, g] of jaw.ct.roots) { const m = toothMatrix(jaw, i, t); if (m) rp.push({ g, M: m }); } for (const g of jaw.ct.loose) rp.push({ g, M: null });
